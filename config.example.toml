@@ -1,0 +1,36 @@
+# i3tray example configuration
+# Copy to ~/.config/i3tray/config.toml
+
+[layout]
+icon_size = 24
+# slot_size = 24          # or "24x24"
+padding = 4
+rows = 1
+cols = 0                  # 0 = grow with icons
+# max_geometry = "8x2"    # max slots WxH
+icon_gravity = "nw"
+grow_gravity = "ne"
+window_width = 0          # 0 = compute from slots
+window_height = 0
+
+[theme]
+background = "#2e3440"
+border = "#4c566a"
+border_width = 2
+transparency = 0          # 0..=100
+urgent = "#bf616a"
+
+[badge]
+# attention_count | icon_count | notification_sum
+metric = "attention_count"
+show_zero = false
+
+[popup]
+dismiss_on_focus_loss = true
+dismiss_on_escape = true
+anchor = "bar_button"     # bar_button | primary
+offset_x = 0
+offset_y = 0
+
+[ipc]
+socket = "$XDG_RUNTIME_DIR/i3tray.sock"

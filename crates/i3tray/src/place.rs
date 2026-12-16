@@ -58,6 +58,7 @@ pub fn clamp_with_bar_margin(
 
 /// Follow the pointer/anchor, then clamp so the tray cannot sit closer to the
 /// top or bottom than `bar_height + 2 * border_width`.
+#[allow(clippy::too_many_arguments)]
 pub fn place_near_anchor(
     anchor_x: i32,
     anchor_y: i32,

@@ -20,6 +20,8 @@ pub enum Request {
     Toggle { #[serde(default)] anchor: Option<Anchor> },
     Query,
     Reload,
+    /// Subscribe to a long-lived NDJSON event stream (dock/undock/attention).
+    Events,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -31,6 +33,34 @@ pub struct BadgeSnapshot {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IconInfo {
+    pub window: u32,
+    pub class: String,
+    pub title: String,
+    pub attention: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum TrayEvent {
+    Dock {
+        window: u32,
+        class: String,
+        title: String,
+        attention: bool,
+    },
+    Undock {
+        window: u32,
+        class: String,
+        title: String,
+    },
+    Attention {
+        window: u32,
+        attention: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct QueryResponse {
     pub visible: bool,
     pub icon_count: u32,
@@ -38,6 +68,8 @@ pub struct QueryResponse {
     pub notification_sum: u32,
     pub badge: BadgeSnapshot,
     pub pid: u32,
+    #[serde(default)]
+    pub icons: Vec<IconInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -122,6 +154,18 @@ pub fn decode_response(line: &str) -> Result<Response, IpcError> {
     Ok(serde_json::from_str(line)?)
 }
 
+pub fn encode_event(ev: &TrayEvent) -> Result<String, IpcError> {
+    Ok(serde_json::to_string(ev)?)
+}
+
+pub fn decode_event(line: &str) -> Result<TrayEvent, IpcError> {
+    let line = line.trim();
+    if line.is_empty() {
+        return Err(IpcError::Empty);
+    }
+    Ok(serde_json::from_str(line)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,10 +200,31 @@ mod tests {
                 show_zero: false,
             },
             pid: 123,
+            icons: vec![IconInfo {
+                window: 42,
+                class: "birdtray".into(),
+                title: "Mail".into(),
+                attention: true,
+            }],
         });
         let s = encode_response(&resp).unwrap();
         assert!(s.contains("\"v\":1"));
+        assert!(s.contains("birdtray"));
         let back = decode_response(&s).unwrap();
         assert!(back.is_ok());
+    }
+
+    #[test]
+    fn tray_event_roundtrip() {
+        let ev = TrayEvent::Dock {
+            window: 9,
+            class: "nm-applet".into(),
+            title: "Network".into(),
+            attention: false,
+        };
+        let s = encode_event(&ev).unwrap();
+        assert_eq!(decode_event(&s).unwrap(), ev);
+        let s2 = encode_request(&Request::Events).unwrap();
+        assert_eq!(decode_request(&s2).unwrap(), Request::Events);
     }
 }

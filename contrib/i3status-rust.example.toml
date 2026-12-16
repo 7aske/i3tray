@@ -1,10 +1,13 @@
 # Drop into your i3status-rust config. Requires `i3tray daemon` running.
 # Also set in i3: tray_output none
+#
+# `persistent = true` + `status --watch` refreshes on dock/undock/attention
+# instead of only on a timed poll. Popup open/close alone does not change state.
 
 [[block]]
 block = "custom"
-command = "i3tray status"
-interval = 5
+command = "i3tray status --watch --icon tray --icon-attention tray"
+persistent = true
 json = true
 format = " $icon $text "
 [[block.click]]

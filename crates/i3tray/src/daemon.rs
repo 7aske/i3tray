@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use i3tray_config::Config;
 use i3tray_ipc::{
-    decode_request, encode_response, BadgeSnapshot, QueryResponse, Request, Response,
+    decode_request, encode_event, encode_response, BadgeSnapshot, QueryResponse, Request, Response,
 };
 
 use crate::backend::TrayBackend;
@@ -17,6 +17,7 @@ use crate::lock::InstanceLock;
 pub struct DaemonState {
     pub config: Config,
     pub backend: Box<dyn TrayBackend>,
+    event_subs: Vec<UnixStream>,
 }
 
 impl DaemonState {
@@ -38,6 +39,7 @@ impl DaemonState {
                 show_zero: self.config.badge.show_zero,
             },
             pid: std::process::id(),
+            icons: self.backend.icons(),
         }
     }
 
@@ -77,7 +79,34 @@ impl DaemonState {
                     Err(e) => Response::err(e.to_string()),
                 }
             }
+            // Handled specially in handle_client (keeps the socket).
+            Request::Events => Response::ok(),
         }
+    }
+
+    fn broadcast_events(&mut self) {
+        let events = self.backend.drain_events();
+        if events.is_empty() || self.event_subs.is_empty() {
+            return;
+        }
+        let mut lines = Vec::with_capacity(events.len());
+        for ev in &events {
+            match encode_event(ev) {
+                Ok(s) => lines.push(s),
+                Err(e) => eprintln!("i3tray: encode event: {e}"),
+            }
+        }
+        self.event_subs.retain_mut(|stream| {
+            for line in &lines {
+                if stream.write_all(line.as_bytes()).is_err()
+                    || stream.write_all(b"\n").is_err()
+                    || stream.flush().is_err()
+                {
+                    return false;
+                }
+            }
+            true
+        });
     }
 }
 
@@ -118,7 +147,11 @@ pub fn run_daemon(
     signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&stop))?;
     signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stop))?;
 
-    let mut state = DaemonState { config, backend };
+    let mut state = DaemonState {
+        config,
+        backend,
+        event_subs: Vec::new(),
+    };
     eprintln!("i3tray daemon listening on {}", socket_path.display());
 
     while !stop.load(Ordering::SeqCst) {
@@ -134,6 +167,7 @@ pub fn run_daemon(
         if let Err(e) = state.backend.poll() {
             eprintln!("i3tray: poll error: {e}");
         }
+        state.broadcast_events();
         std::thread::sleep(Duration::from_millis(25));
     }
 
@@ -145,15 +179,39 @@ pub fn run_daemon(
 fn handle_client(stream: UnixStream, state: &mut DaemonState) -> Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    let mut reader = BufReader::new(&stream);
+    let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line)?;
     let req = decode_request(&line)?;
+    let subscribe = matches!(req, Request::Events);
     let resp = state.handle(req);
     let out = encode_response(&resp)?;
-    let mut stream = reader.into_inner();
-    stream.write_all(out.as_bytes())?;
-    stream.write_all(b"\n")?;
-    stream.flush()?;
+    {
+        let s = reader.get_mut();
+        s.write_all(out.as_bytes())?;
+        s.write_all(b"\n")?;
+        s.flush()?;
+    }
+    if subscribe && resp.is_ok() {
+        let mut stream = reader.into_inner();
+        // Keep writing events; drop read timeout so a quiet tray does not fail.
+        let _ = stream.set_read_timeout(None);
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+        // Snapshot current icons as dock events so subscribers catch up.
+        for icon in state.backend.icons() {
+            let ev = i3tray_ipc::TrayEvent::Dock {
+                window: icon.window,
+                class: icon.class,
+                title: icon.title,
+                attention: icon.attention,
+            };
+            if let Ok(s) = encode_event(&ev) {
+                let _ = stream.write_all(s.as_bytes());
+                let _ = stream.write_all(b"\n");
+            }
+        }
+        let _ = stream.flush();
+        state.event_subs.push(stream);
+    }
     Ok(())
 }

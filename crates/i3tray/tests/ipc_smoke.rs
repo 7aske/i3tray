@@ -54,8 +54,24 @@ fn daemon_null_roundtrip() {
     match q {
         Response::Ok {
             query: Some(query), ..
-        } => assert!(!query.visible),
+        } => {
+            assert!(!query.visible);
+            assert!(query.icons.is_empty());
+        }
         other => panic!("unexpected {other:?}"),
+    }
+
+    // Events subscribe: first line is ok ack; null backend emits no further lines until kill.
+    {
+        let mut stream = UnixStream::connect(&sock).unwrap();
+        let line = encode_request(&Request::Events).unwrap();
+        stream.write_all(line.as_bytes()).unwrap();
+        stream.write_all(b"\n").unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut resp = String::new();
+        reader.read_line(&mut resp).unwrap();
+        let decoded = decode_response(&resp).unwrap();
+        assert!(decoded.is_ok());
     }
 
     let _ = child.kill();

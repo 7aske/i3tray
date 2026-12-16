@@ -1,0 +1,22 @@
+#!/bin/sh
+# i3 exec_always helper: own the XEmbed tray, then proxy SNI icons into it.
+pkill -x snixembed 2>/dev/null
+pkill -x i3tray 2>/dev/null
+sleep 0.15
+rm -f "${XDG_RUNTIME_DIR:-/tmp}/i3tray.sock" "${XDG_RUNTIME_DIR:-/tmp}/i3tray.lock"
+
+# snixembed needs an existing _NET_SYSTEM_TRAY owner — start after the daemon binds.
+if command -v snixembed >/dev/null 2>&1; then
+  (
+    i=0
+    while [ "$i" -lt 50 ]; do
+      if i3tray ping >/dev/null 2>&1; then
+        exec snixembed
+      fi
+      i=$((i + 1))
+      sleep 0.1
+    done
+  ) &
+fi
+
+exec i3tray daemon

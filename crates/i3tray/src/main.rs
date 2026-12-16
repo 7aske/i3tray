@@ -55,12 +55,17 @@ enum Command {
     Query,
     Ping,
     Reload,
+    /// Stream dock/undock/attention events (NDJSON)
+    Events,
     /// JSON for i3status-rs custom block
     Status {
         #[arg(long, default_value = "bell")]
         icon: String,
         #[arg(long, default_value = "bell")]
         icon_attention: String,
+        /// Stream status lines on dock/undock/attention (for i3status-rs persistent)
+        #[arg(long)]
+        watch: bool,
     },
 }
 
@@ -96,22 +101,27 @@ fn real_main() -> Result<()> {
         Command::Status {
             icon,
             icon_attention,
+            watch,
         } => {
             let opts = StatusOpts {
                 icon,
                 icon_attention,
             };
             let sock = resolve_socket(config.as_deref(), socket.as_deref())?;
-            match client::send(&sock, &Request::Query) {
-                Ok(Response::Ok {
-                    ok: true,
-                    query: Some(q),
-                    ..
-                }) => {
-                    println!("{}", serde_json::to_string(&format_status(&q, &opts))?);
-                }
-                _ => {
-                    println!("{}", serde_json::to_string(&daemon_down(&opts))?);
+            if watch {
+                crate::status::watch_status(&sock, &opts)?;
+            } else {
+                match client::send(&sock, &Request::Query) {
+                    Ok(Response::Ok {
+                        ok: true,
+                        query: Some(q),
+                        ..
+                    }) => {
+                        println!("{}", serde_json::to_string(&format_status(&q, &opts))?);
+                    }
+                    _ => {
+                        println!("{}", serde_json::to_string(&daemon_down(&opts))?);
+                    }
                 }
             }
         }
@@ -136,6 +146,10 @@ fn real_main() -> Result<()> {
         }
         Command::Reload => {
             client_cmd(config.as_deref(), socket.as_deref(), Request::Reload)?;
+        }
+        Command::Events => {
+            let sock = resolve_socket(config.as_deref(), socket.as_deref())?;
+            client::stream_events(&sock)?;
         }
     }
     Ok(())

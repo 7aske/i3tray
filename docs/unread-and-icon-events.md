@@ -64,9 +64,9 @@ From live docked windows on this machine:
 
 ## Recommended direction for i3tray
 
-**Phase A — convey create/remove (low effort, high value)**  
+**Phase A — convey create/remove (done)**  
 - Ordered icon list in `query` with `class` + `title`  
-- `events` stream: `dock` / `undock` / `attention`  
+- `events` stream: `dock` / `undock` / `attention` (`i3tray events`)  
 - Status block can show attention + icon count with real names
 
 **Phase B — attention from SNI (medium)**  

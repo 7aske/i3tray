@@ -1,5 +1,5 @@
 use i3tray_config::Config;
-use i3tray_ipc::Anchor;
+use i3tray_ipc::{Anchor, IconInfo, TrayEvent};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TrayCounts {
@@ -14,6 +14,14 @@ pub trait TrayBackend {
     fn reload(&mut self, cfg: &Config) -> Result<(), String>;
     fn counts(&self) -> TrayCounts;
     fn visible(&self) -> bool;
+    /// Ordered docked icons (same order as the popup layout).
+    fn icons(&self) -> Vec<IconInfo> {
+        Vec::new()
+    }
+    /// Drain queued dock/undock/attention events since the last call.
+    fn drain_events(&mut self) -> Vec<TrayEvent> {
+        Vec::new()
+    }
     /// Pump X11 (or other) events; return true if visibility/counts may have changed.
     fn poll(&mut self) -> Result<bool, String> {
         Ok(false)

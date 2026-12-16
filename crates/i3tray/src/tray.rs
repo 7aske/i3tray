@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use i3tray_config::{parse_color, Config};
-use i3tray_ipc::Anchor;
+use i3tray_ipc::{Anchor, IconInfo, TrayEvent};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
@@ -25,7 +25,37 @@ const XEMBED_VERSION: u32 = 0;
 
 struct Icon {
     window: Window,
+    class: String,
+    title: String,
     attention: bool,
+}
+
+impl Icon {
+    fn info(&self) -> IconInfo {
+        IconInfo {
+            window: self.window,
+            class: self.class.clone(),
+            title: self.title.clone(),
+            attention: self.attention,
+        }
+    }
+
+    fn dock_event(&self) -> TrayEvent {
+        TrayEvent::Dock {
+            window: self.window,
+            class: self.class.clone(),
+            title: self.title.clone(),
+            attention: self.attention,
+        }
+    }
+
+    fn undock_event(&self) -> TrayEvent {
+        TrayEvent::Undock {
+            window: self.window,
+            class: self.class.clone(),
+            title: self.title.clone(),
+        }
+    }
 }
 
 pub struct XembedTrayBackend {
@@ -39,6 +69,7 @@ pub struct XembedTrayBackend {
     config: Config,
     /// Dock order (stable). Ghost/destroyed windows are pruned before layout.
     icons: Vec<Icon>,
+    pending_events: Vec<TrayEvent>,
     visible: bool,
     shown_at: Option<Instant>,
     bg_pixel: u32,
@@ -53,6 +84,10 @@ struct Atoms {
     net_wm_state_skip_taskbar: Atom,
     net_wm_state_sticky: Atom,
     net_wm_state_demands_attention: Atom,
+    net_wm_name: Atom,
+    wm_class: Atom,
+    wm_name: Atom,
+    utf8_string: Atom,
     manager: Atom,
     xembed: Atom,
 }
@@ -69,6 +104,10 @@ impl Atoms {
             net_wm_state_skip_taskbar: intern(conn, "_NET_WM_STATE_SKIP_TASKBAR")?,
             net_wm_state_sticky: intern(conn, "_NET_WM_STATE_STICKY")?,
             net_wm_state_demands_attention: intern(conn, "_NET_WM_STATE_DEMANDS_ATTENTION")?,
+            net_wm_name: intern(conn, "_NET_WM_NAME")?,
+            wm_class: intern(conn, "WM_CLASS")?,
+            wm_name: intern(conn, "WM_NAME")?,
+            utf8_string: intern(conn, "UTF8_STRING")?,
             manager: intern(conn, "MANAGER")?,
             xembed: intern(conn, "_XEMBED")?,
         })
@@ -218,6 +257,7 @@ impl XembedTrayBackend {
             atoms,
             config,
             icons: Vec::new(),
+            pending_events: Vec::new(),
             visible: false,
             shown_at: None,
             bg_pixel,
@@ -236,9 +276,13 @@ impl XembedTrayBackend {
     }
 
     fn remove_icon(&mut self, window: Window) -> bool {
-        let before = self.icons.len();
-        self.icons.retain(|i| i.window != window);
-        before != self.icons.len()
+        if let Some(pos) = self.icons.iter().position(|i| i.window == window) {
+            let icon = self.icons.remove(pos);
+            self.pending_events.push(icon.undock_event());
+            true
+        } else {
+            false
+        }
     }
 
     /// Drop icons that are no longer children of the panel (destroyed / reparented away).
@@ -251,9 +295,64 @@ impl XembedTrayBackend {
             },
             Err(_) => return false,
         };
-        let before = self.icons.len();
-        self.icons.retain(|i| live.contains(&i.window));
-        before != self.icons.len()
+        let mut removed = false;
+        let mut keep = Vec::with_capacity(self.icons.len());
+        for icon in self.icons.drain(..) {
+            if live.contains(&icon.window) {
+                keep.push(icon);
+            } else {
+                self.pending_events.push(icon.undock_event());
+                removed = true;
+            }
+        }
+        self.icons = keep;
+        removed
+    }
+
+    fn read_wm_class(&self, win: Window) -> String {
+        let Ok(cookie) = self
+            .conn
+            .get_property(false, win, self.atoms.wm_class, 0u32, 0, 256)
+        else {
+            return String::new();
+        };
+        let Ok(reply) = cookie.reply() else {
+            return String::new();
+        };
+        // WM_CLASS is two null-terminated strings: instance\0class\0
+        let raw = String::from_utf8_lossy(&reply.value);
+        let parts: Vec<&str> = raw.split('\0').filter(|s| !s.is_empty()).collect();
+        match parts.as_slice() {
+            [instance, ..] if !instance.is_empty() => (*instance).to_string(),
+            _ => String::new(),
+        }
+    }
+
+    fn read_window_title(&self, win: Window) -> String {
+        if let Some(t) = self.read_string_prop(win, self.atoms.net_wm_name, self.atoms.utf8_string)
+        {
+            if !t.is_empty() {
+                return t;
+            }
+        }
+        self.read_string_prop(win, self.atoms.wm_name, 0u32)
+            .unwrap_or_default()
+    }
+
+    fn read_string_prop(&self, win: Window, atom: Atom, type_: Atom) -> Option<String> {
+        let cookie = self.conn.get_property(false, win, atom, type_, 0, 256).ok()?;
+        let reply = cookie.reply().ok()?;
+        if reply.value.is_empty() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&reply.value)
+            .trim_end_matches('\0')
+            .to_string();
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
     }
 
     fn relayout(&mut self) -> Result<(), String> {
@@ -514,10 +613,16 @@ impl XembedTrayBackend {
 
         self.conn.map_window(icon).map_err(|e| e.to_string())?;
         let attention = self.icon_wants_attention(icon);
-        self.icons.push(Icon {
+        let class = self.read_wm_class(icon);
+        let title = self.read_window_title(icon);
+        let entry = Icon {
             window: icon,
+            class,
+            title,
             attention,
-        });
+        };
+        self.pending_events.push(entry.dock_event());
+        self.icons.push(entry);
         self.relayout()?;
         Ok(())
     }
@@ -551,7 +656,13 @@ impl XembedTrayBackend {
             .map(|w| self.icon_wants_attention(*w))
             .collect();
         for (icon, att) in self.icons.iter_mut().zip(atts) {
-            icon.attention = att;
+            if icon.attention != att {
+                icon.attention = att;
+                self.pending_events.push(TrayEvent::Attention {
+                    window: icon.window,
+                    attention: att,
+                });
+            }
         }
     }
 
@@ -701,6 +812,14 @@ impl TrayBackend for XembedTrayBackend {
 
     fn visible(&self) -> bool {
         self.visible
+    }
+
+    fn icons(&self) -> Vec<IconInfo> {
+        self.icons.iter().map(Icon::info).collect()
+    }
+
+    fn drain_events(&mut self) -> Vec<TrayEvent> {
+        std::mem::take(&mut self.pending_events)
     }
 
     fn poll(&mut self) -> Result<bool, String> {
